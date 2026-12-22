@@ -1,0 +1,48 @@
+{
+  "realm": "novabank",
+  "enabled": true,
+  "displayName": "NovaBank",
+  "roles": {
+    "realm": [
+      { "name": "CUSTOMER" },
+      { "name": "ADVISOR" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "novabank-portal",
+      "name": "NovaBank Portal",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:4200/*"],
+      "webOrigins": ["http://localhost:4200"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocol": "openid-connect",
+      "defaultClientScopes": ["basic", "web-origins", "acr", "profile", "roles", "email"]
+    }
+  ],
+  "users": [
+    {
+      "username": "camille.client",
+      "enabled": true,
+      "email": "camille.client@novabank.test",
+      "emailVerified": true,
+      "firstName": "Camille",
+      "lastName": "Client",
+      "credentials": [{ "type": "password", "value": "NovaDemo2026!", "temporary": false }],
+      "realmRoles": ["CUSTOMER"]
+    },
+    {
+      "username": "alex.advisor",
+      "enabled": true,
+      "email": "alex.advisor@novabank.test",
+      "emailVerified": true,
+      "firstName": "Alex",
+      "lastName": "Advisor",
+      "credentials": [{ "type": "password", "value": "NovaDemo2026!", "temporary": false }],
+      "realmRoles": ["ADVISOR"]
+    }
+  ]
+}
