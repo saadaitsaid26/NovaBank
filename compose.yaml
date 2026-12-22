@@ -1,0 +1,233 @@
+name: novabank
+
+services:
+  iam-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak-local}
+    volumes:
+      - iam-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  iam:
+    build: ./platform/iam/keycloak
+    image: novabank/iam:26.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://iam-db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak-local}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin-local}
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "8080:8080"
+    depends_on:
+      iam-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9000'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  event-broker:
+    image: apache/kafka:3.9.1
+    hostname: event-broker
+    environment:
+      KAFKA_NODE_ID: 1
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://event-broker:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@event-broker:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "9092:9092"
+    volumes:
+      - event-broker-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  registry-service:
+    build: ./services/registry
+    image: novabank/registry-service:1.0.0
+    ports: ["8761:8761"]
+    environment:
+      EUREKA_CLIENT_REGISTER_WITH_EUREKA: "false"
+      EUREKA_CLIENT_FETCH_REGISTRY: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8761'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  customers-service:
+    build: ./services/customers
+    image: novabank/customers-service:1.0.0
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://registry-service:8761/eureka/
+    depends_on:
+      registry-service: { condition: service_started }
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8081'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  accounts-service:
+    build: ./services/accounts
+    image: novabank/accounts-service:1.0.0
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://registry-service:8761/eureka/
+    depends_on:
+      registry-service: { condition: service_healthy }
+      customers-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8082'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  api-gateway:
+    build: ./services/gateway
+    image: novabank/api-gateway:1.0.0
+    ports: ["8888:8888"]
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://registry-service:8761/eureka/
+      SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_DISCOVERY_LOCATOR_ENABLED: "true"
+      SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_DISCOVERY_LOCATOR_LOWER_CASE_SERVICE_ID: "true"
+    depends_on:
+      registry-service: { condition: service_healthy }
+      customers-service: { condition: service_healthy }
+      accounts-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8888'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  loans-service:
+    build: ./services/loans
+    image: novabank/loans-service:1.0.0
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:h2:file:/data/loans-db;AUTO_SERVER=TRUE
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: event-broker:9092
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:8080/realms/novabank
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://iam:8080/realms/novabank/protocol/openid-connect/certs
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://registry-service:8761/eureka/
+    volumes: ["loans-data:/data"]
+    depends_on:
+      event-broker: { condition: service_healthy }
+      iam: { condition: service_healthy }
+      registry-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8084'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  notifications-service:
+    build: ./services/notifications
+    image: novabank/notifications-service:1.0.0
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:h2:file:/data/notifications-db;AUTO_SERVER=TRUE
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: event-broker:9092
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:8080/realms/novabank
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://iam:8080/realms/novabank/protocol/openid-connect/certs
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://registry-service:8761/eureka/
+    volumes: ["notifications-data:/data"]
+    depends_on:
+      event-broker: { condition: service_healthy }
+      iam: { condition: service_healthy }
+      registry-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8085'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  assistant-service:
+    build: ./services/assistant
+    image: novabank/assistant-service:1.0.0
+    environment:
+      SPRING_AI_OPENAI_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY in .env}
+      DISCORD_TOKEN: ${DISCORD_TOKEN:-}
+      TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-novabank_bot}
+      SPRING_AI_MCP_CLIENT_STREAMABLE_HTTP_CONNECTIONS_CUSTOMERS_URL: http://customers-service:8081/mcp
+      SPRING_AI_MCP_CLIENT_STREAMABLE_HTTP_CONNECTIONS_ACCOUNTS_URL: http://accounts-service:8082/mcp
+      SPRING_AI_MCP_CLIENT_STREAMABLE_HTTP_CONNECTIONS_LOANS_URL: http://loans-service:8084/mcp
+      LOANS_MCP_URL: http://loans-service:8084/mcp
+    depends_on:
+      loans-service: { condition: service_healthy }
+      customers-service: { condition: service_healthy }
+      accounts-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8083'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  web-portal:
+    build: ./web/portal
+    image: novabank/web-portal:1.0.0
+    ports: ["4200:80"]
+    depends_on:
+      api-gateway: { condition: service_healthy }
+      loans-service: { condition: service_healthy }
+      notifications-service: { condition: service_healthy }
+      iam: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  jenkins:
+    profiles: ["ci"]
+    build: ./platform/ci/jenkins
+    image: novabank/jenkins:2.580.3-lts-jdk21
+    restart: unless-stopped
+    ports: ["8085:8080", "50000:50000"]
+    environment:
+      JENKINS_ADMIN_ID: ${JENKINS_ADMIN_ID:-admin}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:-admin-local-change-me}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
+      DISCORD_TOKEN: ${DISCORD_TOKEN:-}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak-local}
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin-local}
+      DOCKER_GID: ${DOCKER_GID:-0}
+    group_add: ["${DOCKER_GID:-0}"]
+    volumes:
+      - jenkins-home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/workspace/novabank
+      - ./platform/ci/jenkins/bootstrap.groovy:/var/jenkins_home/init.groovy.d/novabank.groovy:ro
+    working_dir: /workspace/novabank
+
+volumes:
+  iam-data:
+  event-broker-data:
+  loans-data:
+  notifications-data:
+  jenkins-home:
