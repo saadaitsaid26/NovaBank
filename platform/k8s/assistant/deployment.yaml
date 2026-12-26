@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: assistant-service
+  namespace: novabank
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: assistant-service
+  template:
+    metadata:
+      labels:
+        app: assistant-service
+    spec:
+      containers:
+        - name: assistant-service
+          image: novabank/assistant-service:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8083
+          envFrom:
+            - secretRef:
+                name: assistant-secrets
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: >-
+                -Deureka.client.serviceUrl.defaultZone=http://registry-service:8761/eureka/
+                -Deureka.instance.preferIpAddress=true
+            - name: SPRING_AI_MCP_CLIENT_STREAMABLE_HTTP_CONNECTIONS_CUSTOMERS_URL
+              value: http://customers-service:8081/mcp
+            - name: SPRING_AI_MCP_CLIENT_STREAMABLE_HTTP_CONNECTIONS_ACCOUNTS_URL
+              value: http://accounts-service:8082/mcp
+            - name: SPRING_AI_MCP_CLIENT_STREAMABLE_HTTP_CONNECTIONS_LOANS_URL
+              value: http://loans-service:8084/mcp
